@@ -188,7 +188,7 @@ html {
 	outline-offset: 3px;
 }
 
-/* The settle button beside the chip, drawn as a folded banknote: felt green, an inner border, $ at each end. */
+/* The Ledger button beside the chip, drawn as a folded banknote: felt green, an inner border, $ at each end. */
 .bill {
 	position: relative;
 	display: grid;
