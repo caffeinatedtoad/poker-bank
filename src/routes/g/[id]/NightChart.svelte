@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { describeBalance, formatCents } from '#lib/money.ts';
 	import {
-		KIND_LABEL,
+		entryLabel,
 		niceCeil,
 		resultSeries,
 		signedCents,
@@ -25,6 +25,8 @@
 		range?: { hi: number; lo: number };
 		/** Fade the marks so text drawn over them stays the loudest thing. On by default behind a row. */
 		recede?: boolean;
+		/** Draw in the text colour instead of green and red: tonight's buy-ins aren't a result yet. */
+		neutral?: boolean;
 	}
 	let {
 		name,
@@ -33,7 +35,8 @@
 		background = false,
 		height: fixedHeight = 160,
 		range,
-		recede = background
+		recede = background,
+		neutral = false
 	}: Props = $props();
 
 	const uid = $props.id(); // unique per component instance, for the SVG clip-path and gradient ids
@@ -115,7 +118,7 @@
 	function describePoint(i: number) {
 		const p = points[i];
 		const change = p.change
-			? `after ${KIND_LABEL[p.change.kind].toLowerCase()} ${signedCents(p.change.deltaCents)}, ${when(p.change.createdAt)}`
+			? `after ${entryLabel(p.change).toLowerCase()} ${signedCents(p.change.deltaCents)}, ${when(p.change.createdAt)}`
 			: 'at the start';
 		return `${signed(p.resultCents)} ${change}`;
 	}
@@ -146,11 +149,16 @@
 {#if background}
 	<!-- Fills its positioned parent. Being absolute, its size never depends on the SVG's, so measuring
 	     it can't feed back into the SVG (and before hydration the overflow is clipped, not spilled). -->
-	<div class="absolute inset-0 overflow-hidden" bind:clientWidth={width} bind:clientHeight={height}>
+	<div
+		class="absolute inset-0 overflow-hidden"
+		class:neutral
+		bind:clientWidth={width}
+		bind:clientHeight={height}
+	>
 		{@render chart()}
 	</div>
 {:else}
-	<figure class="mb-2">
+	<figure class="mb-2" class:neutral>
 		<!-- Fixed readout above the chart: on a phone a floating tooltip would sit under your finger. -->
 		<p class="flex min-h-11 items-center text-sm" aria-hidden="true">
 			{#if active === null}
@@ -161,7 +169,7 @@
 					<span class="font-display text-lg font-bold tabular-nums">{signed(p.resultCents)}</span>
 					<span class="opacity-75">
 						{#if p.change}
-							after {KIND_LABEL[p.change.kind].toLowerCase()}
+							after {entryLabel(p.change).toLowerCase()}
 							{signedCents(p.change.deltaCents)}, {when(p.change.createdAt)}
 						{:else}
 							at the start
@@ -269,6 +277,10 @@
 {/snippet}
 
 <style>
+	.neutral {
+		--chart-up: var(--color-base-content);
+		--chart-down: var(--color-base-content);
+	}
 	.wash {
 		fill-opacity: var(--chart-wash);
 	}

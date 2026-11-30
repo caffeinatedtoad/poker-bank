@@ -46,6 +46,26 @@ export function when(date: Date): string {
 	);
 }
 
+/** A night's date: "Fri, Nov 27". */
+export function day(date: Date): string {
+	return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+/** "8:04 – 11:48 PM": the browser drops the repeated AM/PM. */
+export function timeRange(from: Date, to: Date): string {
+	return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).formatRange(
+		from,
+		to
+	);
+}
+
+/** A night's result from the player's side, in words: "up $45", "down $5", "even". */
+export function upDown(resultCents: number): string {
+	if (resultCents > 0) return `up ${formatCents(resultCents)}`;
+	if (resultCents < 0) return `down ${formatCents(-resultCents)}`;
+	return 'even';
+}
+
 /**
  * The player's running result after each change, oldest first, from their side: positive means up
  * (in the green), negative means down. That's the balance with its sign flipped. The first point is

@@ -11,6 +11,8 @@
 		/** Called with the action's returned data after the server accepts it. */
 		onsuccess?: (data: Record<string, unknown> | undefined) => void;
 		confirmLabel: string;
+		/** The dismiss button's label, e.g. "Keep playing" on the end-of-night count. */
+		cancelLabel?: string;
 		danger?: boolean;
 		disabled?: boolean;
 		/**
@@ -29,6 +31,7 @@
 		onconfirm,
 		onsuccess,
 		confirmLabel,
+		cancelLabel = 'Cancel',
 		danger = false,
 		disabled = false,
 		position = 'bottom',
@@ -54,7 +57,8 @@
 	<h2 class="font-display text-3xl font-bold break-words">{title}</h2>
 	{@render children()}
 	<div class="mt-2 grid grid-cols-2 gap-3">
-		<button type="button" class="btn btn-ghost" onclick={() => dialog.close()}>Cancel</button>
+		<button type="button" class="btn btn-ghost" onclick={() => dialog.close()}>{cancelLabel}</button
+		>
 		<button
 			class={danger ? 'btn btn-error' : 'btn btn-primary'}
 			disabled={disabled || submitting}

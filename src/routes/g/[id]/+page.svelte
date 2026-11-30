@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { refreshAll } from '$app/navigation';
-	import { describeBalance, formatCents, parseCents, toInputValue } from '#lib/money.ts';
+	import { formatCents } from '#lib/money.ts';
+	import { upDown, when } from '#lib/history.ts';
 	import ActionSheet from './ActionSheet.svelte';
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import NightChart from './NightChart.svelte';
-	import { KIND_LABEL, signedCents, when, type HistoryEntry } from '#lib/history.ts';
+	import PlayerSheets from './PlayerSheets.svelte';
+	import { BuyInAmount, STEP_CENTS } from './amount.svelte.ts';
 	import type { PageProps } from './$types';
 
 	// `data` merges this page's load() with the layout's (which adds `user`).
@@ -15,80 +17,39 @@
 	let total = $derived(data.players.reduce((sum, p) => sum + p.balanceCents, 0));
 	let isBank = $derived(data.user === data.group.bankEmail);
 
-	// $state is a variable the template watches: assigning to it re-renders what uses it.
 	// The buy-in amount starts at the group default and the bank can change it for tonight.
 	// Copying the initial value only is intended, so a background refresh never overwrites what they typed.
 	// svelte-ignore state_referenced_locally
-	let amount = $state(toInputValue(data.group.defaultBuyinCents));
-	let amountCents = $derived(parseCents(amount));
-	let amountValid = $derived(amountCents !== null && amountCents > 0);
-	let chipLabel = $derived(amountValid ? `+${formatCents(amountCents!)}` : '?');
+	const amount = new BuyInAmount(data.group.defaultBuyinCents);
 
-	// The −/+ buttons in the bottom bar change the amount without opening the keyboard.
-	const STEP_CENTS = 500;
-	function step(direction: 1 | -1) {
-		const next =
-			(amountValid ? amountCents! : data.group.defaultBuyinCents) + direction * STEP_CENTS;
-		if (next > 0) amount = toInputValue(next);
-	}
+	// The player sheets and dialogs live in PlayerSheets.svelte (shared with the TV view); bind:this
+	// gives a handle to call its exported functions, like sheets.open('menu', player).
+	let sheets = $state<ReturnType<typeof PlayerSheets>>();
 
-	// Which sheet or confirmation is open, if any. 'menu' is the ⋯ sheet (history and actions) for a player.
-	// 'chart' is the bigger, interactive chart a tap on a row's background chart opens.
-	type PlayerSheet = 'buyin' | 'menu' | 'chart' | 'cashout' | 'set' | 'clear' | 'remove';
-	let pending = $state<
-		| { kind: PlayerSheet; playerId: number }
-		| { kind: 'removeEntry'; playerId: number; entry: HistoryEntry }
-		| { kind: 'amount' | 'groupMenu' | 'rename' | 'deleteGroup' }
-		| null
-	>(null);
-	let pendingPlayerId = $derived(pending && 'playerId' in pending ? pending.playerId : null);
-	let pendingPlayer = $derived(data.players.find((p) => p.id === pendingPlayerId));
+	// Group settings, which only this page has.
+	let pending = $state<{ kind: 'groupMenu' | 'rename' | 'deleteGroup' } | null>(null);
 
-	let setValue = $state('');
-	let setCents = $derived(parseCents(setValue));
-	let cashoutValue = $state('');
-	let cashoutCents = $derived(parseCents(cashoutValue));
-	let cashoutValid = $derived(cashoutCents !== null && cashoutCents > 0);
-	let amountDraft = $state('');
-	let amountDraftCents = $derived(parseCents(amountDraft));
-	let amountDraftValid = $derived(amountDraftCents !== null && amountDraftCents > 0);
-	let makeDefault = $state(false);
-	let defaultForm = $state<HTMLFormElement>();
+	// While a night is open the page starts on Tonight. Browser-only state, like a remembered tab.
+	let view = $state<'tonight' | 'allTime'>('tonight');
+	let showTonight = $derived(data.night !== null && view === 'tonight');
 
-	function open(kind: PlayerSheet, player: { id: number; balanceCents: number }) {
-		setValue = toInputValue(player.balanceCents);
-		cashoutValue = '';
-		pending = { kind, playerId: player.id };
-	}
+	/** A player's part in the open night, or undefined if they haven't bought in (or no night is open). */
+	const tonight = (playerId: number) => data.night?.players[playerId];
+	/** Chips cashed out minus bought in, from the player's side: positive is up. */
+	const result = (t: NonNullable<ReturnType<typeof tonight>>) =>
+		-(t.cashOut?.deltaCents ?? 0) - t.inCents;
+	const buyIns = (t: NonNullable<ReturnType<typeof tonight>>) =>
+		t.entries.filter((e) => e.kind === 'buyin');
 
-	function openAmount() {
-		amountDraft = amount;
-		makeDefault = false;
-		pending = { kind: 'amount' };
-	}
+	let stillIn = $derived(data.players.filter((p) => tonight(p.id) && !tonight(p.id)!.cashOut));
+	let cashedOut = $derived(data.players.filter((p) => tonight(p.id)?.cashOut));
+	let notIn = $derived(data.players.filter((p) => !tonight(p.id)));
+	let names = $derived(new Map(data.players.map((p) => [p.id, p.name])));
 
-	function applyAmount() {
-		amount = amountDraft;
-		// requestSubmit() posts the hidden form below as if its button were pressed (use:enhance included).
-		if (makeDefault) queueMicrotask(() => defaultForm?.requestSubmit());
-	}
-
-	// Every buy-in is confirmed first, then offers Undo for a few seconds. Anything that still slips
-	// through can be removed from the player's history in their ⋯ sheet.
-	let toast = $state<{ text: string; undoEntryId?: number } | null>(null);
-	let toastTimer: ReturnType<typeof setTimeout>;
-
-	function showToast(text: string, undoEntryId?: number) {
-		clearTimeout(toastTimer);
-		toast = { text, undoEntryId };
-		toastTimer = setTimeout(() => (toast = null), 6000);
-	}
-
-	function buyInAdded(player: { name: string }, cents: number, result?: Record<string, unknown>) {
-		navigator.vibrate?.(10); // a light tick on Android; iPhones ignore it
-		if (typeof result?.entryId === 'number') {
-			showToast(`Added ${formatCents(cents)} to ${player.name}`, result.entryId);
-		}
+	function status(t: NonNullable<ReturnType<typeof tonight>>) {
+		const list = buyIns(t);
+		const last = when(list[0].createdAt);
+		return list.length === 1 ? `1 buy-in · ${last}` : `${list.length} buy-ins · last ${last}`;
 	}
 
 	// Poll for other people's changes: re-run load() every 5s while the tab is visible.
@@ -119,6 +80,47 @@
 	</span>
 {/snippet}
 
+<!-- The buy-in chip. A chip tap with no night open offers to start one. -->
+{#snippet chip(player: (typeof data.players)[number])}
+	<button
+		class="chip"
+		data-size={amount.label.length > 7 ? 'sm' : amount.label.length > 5 ? 'md' : undefined}
+		disabled={!amount.valid}
+		aria-label="Buy in {player.name} for {amount.valid
+			? formatCents(amount.cents!)
+			: 'an invalid amount'}"
+		onclick={() => sheets?.open('buyin', player)}
+	>
+		{amount.label}
+	</button>
+{/snippet}
+
+<!-- Chips go in, cash comes out: a banknote opens the player's Ledger sheet. -->
+{#snippet ledger(player: (typeof data.players)[number])}
+	{@const t = tonight(player.id)}
+	<button
+		class="bill"
+		aria-label="{player.name}'s ledger: {t && !t.cashOut ? 'cash out, ' : ''}{t
+			? "tonight's buy-ins, "
+			: ''}set amount, history"
+		onclick={() => sheets?.open('menu', player)}
+	>
+		Ledger
+	</button>
+{/snippet}
+
+<!-- On the All-time view, what each player is doing tonight. -->
+{#snippet pill(playerId: number)}
+	{@const t = tonight(playerId)}
+	{#if t}
+		<span
+			class="mt-0.5 inline-block rounded-full border border-dashed border-base-content px-2 text-xs"
+		>
+			Tonight: {t.cashOut ? `cashed out, ${upDown(result(t))}` : `${formatCents(t.inCents)} in`}
+		</span>
+	{/if}
+{/snippet}
+
 <div class={isBank ? 'pb-36' : ''}>
 	<div class="flex items-start gap-2">
 		<h1
@@ -145,15 +147,75 @@
 	</div>
 	<p class="mt-2 text-sm opacity-75">
 		{isBank ? 'You are the bank.' : `Bank: ${data.group.bankEmail}`} ·
-		<a href="/g/{data.group.id}/tv" class="link">TV view</a>
+		<a href="/g/{data.group.id}/nights" class="link">Nights</a>
 	</p>
 
-	<section class="mt-4 border-b-2 border-base-content pb-3">
-		<p class="text-sm">{total < 0 ? 'The bank owes' : 'Owed to the bank'}</p>
-		<p class="font-display text-5xl leading-none font-extrabold tabular-nums sm:text-6xl">
-			{formatCents(Math.abs(total))}
-		</p>
-	</section>
+	{#if data.night}
+		<div
+			class="mt-4 flex items-center gap-3 rounded-box bg-neutral py-2.5 pr-2.5 pl-4 text-neutral-content"
+		>
+			<span class="min-w-0 flex-1">
+				Night {data.night.number} · since {when(data.night.startedAt)} ·
+				<a href="/g/{data.group.id}/tv" class="link">TV view</a>
+			</span>
+			{#if isBank}
+				<button
+					class="btn border-2 border-neutral-content btn-outline text-neutral-content"
+					onclick={() => sheets?.endNight()}>End night</button
+				>
+			{/if}
+		</div>
+		<!-- aria-pressed toggle buttons: only what's shown changes, so they aren't links. -->
+		<div
+			role="group"
+			aria-label="Show totals for"
+			class="mt-3 grid grid-cols-2 rounded-box bg-base-200 p-1"
+		>
+			{#each [['tonight', 'Tonight'], ['allTime', 'All-time']] as const as [key, label] (key)}
+				<button
+					class="btn border-0 text-base {view === key
+						? 'bg-neutral text-neutral-content'
+						: 'btn-ghost font-normal'}"
+					aria-pressed={view === key}
+					onclick={() => (view = key)}>{label}</button
+				>
+			{/each}
+		</div>
+	{:else if isBank && data.players.length > 0}
+		<form method="POST" action="?/startNight" use:enhance class="mt-4">
+			<button class="btn w-full btn-primary">Start night {data.nightCount + 1}</button>
+		</form>
+	{/if}
+
+	{#if showTonight && data.night}
+		<section class="mt-4 border-b-2 border-base-content pb-3">
+			<p class="text-sm">On the table</p>
+			<p class="font-display text-5xl leading-none font-extrabold tabular-nums sm:text-6xl">
+				{formatCents(data.night.onTableCents)}
+			</p>
+			<p class="mt-1 text-sm opacity-80">
+				{[
+					`${formatCents(data.night.boughtInCents)} bought in`,
+					...cashedOut.map(
+						(p) => `${p.name} cashed out ${formatCents(-tonight(p.id)!.cashOut!.deltaCents)}`
+					)
+				].join(' · ')}
+			</p>
+		</section>
+	{:else}
+		<section class="mt-4 border-b-2 border-base-content pb-3">
+			<p class="text-sm">{total < 0 ? 'The bank owes' : 'Owed to the bank'}</p>
+			<p class="font-display text-5xl leading-none font-extrabold tabular-nums sm:text-6xl">
+				{formatCents(Math.abs(total))}
+			</p>
+			{#if data.night}
+				<p class="mt-1 text-sm opacity-80">
+					{data.night.number > 1 ? `Through night ${data.night.number - 1}. ` : ''}Tonight is added
+					when the night ends.
+				</p>
+			{/if}
+		</section>
+	{/if}
 
 	{#if form?.error}
 		<p role="alert" class="mt-4 rounded-box bg-error px-4 py-3 text-error-content">{form.error}</p>
@@ -163,10 +225,128 @@
 		<p class="mt-6 text-lg">
 			{isBank ? 'No players yet. Add the first one below.' : 'No players yet.'}
 		</p>
+	{:else if showTonight && data.night}
+		<ul class="divide-y divide-base-300">
+			{#each stillIn as player (player.id)}
+				{@const t = tonight(player.id)!}
+				<!-- Like the All-time rows: tonight's buy-ins as a backdrop in the first cell, under the text. -->
+				<li
+					class="isolate grid min-h-24 items-center gap-2 py-3 {isBank
+						? 'grid-cols-[minmax(0,1fr)_auto_auto]'
+						: ''}"
+				>
+					<div class="relative -z-10 col-start-1 row-start-1 -my-3 self-stretch" aria-hidden="true">
+						<NightChart
+							background
+							neutral
+							name={player.name}
+							entries={t.entries}
+							balanceCents={t.inCents}
+						/>
+					</div>
+					<div class="halo col-start-1 row-start-1 min-w-0 pr-12">
+						<p class="line-clamp-2 font-display text-2xl leading-tight font-bold break-words">
+							{player.name}
+						</p>
+						<p class="text-2xl">
+							<span class="font-display font-bold tabular-nums">{formatCents(t.inCents)}</span>
+							<span class="text-sm">in tonight</span>
+						</p>
+						<p class="text-sm opacity-80">{status(t)}</p>
+					</div>
+					{#if isBank}
+						{@render chip(player)}
+						{@render ledger(player)}
+					{/if}
+				</li>
+			{/each}
+		</ul>
+
+		{#if cashedOut.length > 0}
+			<section class="mt-6">
+				<h2 class="mb-1 opacity-80">Cashed out tonight</h2>
+				<ul class="divide-y divide-base-300 border-t border-base-300">
+					{#each cashedOut as player (player.id)}
+						{@const t = tonight(player.id)!}
+						{@const r = result(t)}
+						<li
+							class="grid min-h-20 items-center gap-2 py-3 {isBank
+								? 'grid-cols-[minmax(0,1fr)_auto]'
+								: ''}"
+						>
+							<div class="min-w-0">
+								<p class="font-display text-2xl leading-tight font-bold break-words">
+									{player.name}
+								</p>
+								<p class="text-xl" class:text-primary={r > 0} class:text-error={r < 0}>
+									{#if r === 0}
+										<span class="text-sm">Even tonight</span>
+									{:else}
+										<span class="font-display font-bold tabular-nums"
+											>{formatCents(Math.abs(r))}</span
+										>
+										<span class="text-sm">{r > 0 ? 'up' : 'down'} tonight</span>
+									{/if}
+								</p>
+								<p class="text-sm opacity-80">
+									{formatCents(t.inCents)} in · cashed out {formatCents(-t.cashOut!.deltaCents)} at
+									{when(t.cashOut!.createdAt)}
+								</p>
+							</div>
+							{#if isBank}{@render ledger(player)}{/if}
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
+
+		{#if notIn.length > 0}
+			<section class="mt-6">
+				<h2 class="mb-1 opacity-80">Not in tonight</h2>
+				<ul class="divide-y divide-base-300 border-t border-base-300">
+					{#each notIn as player (player.id)}
+						<li
+							class="grid min-h-20 items-center gap-2 py-3 {isBank
+								? 'grid-cols-[minmax(0,1fr)_auto_auto]'
+								: ''}"
+						>
+							<p class="min-w-0 font-display text-2xl leading-tight font-bold break-words">
+								{player.name}
+							</p>
+							{#if isBank}
+								{@render chip(player)}
+								{@render ledger(player)}
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
+
+		{#if data.night.entries.length > 0}
+			<section class="mt-6">
+				<h2 class="mb-1 opacity-80">Tonight, newest first</h2>
+				<ol class="divide-y divide-base-300 border-t border-base-300">
+					{#each data.night.entries as entry (entry.id)}
+						<li class="grid min-h-10 grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2">
+							<span class="text-sm opacity-75">{when(entry.createdAt)}</span>
+							<span class="min-w-0 truncate"
+								><b>{names.get(entry.playerId)}</b>
+								{entry.kind === 'buyin' ? 'bought in' : 'cashed out'}</span
+							>
+							<span class="font-display text-xl tabular-nums"
+								>{formatCents(Math.abs(entry.deltaCents))}</span
+							>
+						</li>
+					{/each}
+				</ol>
+			</section>
+		{/if}
 	{:else}
 		<ul class="divide-y divide-base-300">
 			{#each data.players as player (player.id)}
 				{@const history = data.history[player.id]}
+				{@const out = !!tonight(player.id)?.cashOut}
 				<!-- A grid so their chart can share the first cell with the name: it then ends where the chip
 				     (or the balance) begins, and never hides the newest change. isolate keeps the -z-10
 				     chart behind this row's text without dropping under the page. -->
@@ -176,13 +356,13 @@
 						: 'grid-cols-[minmax(0,1fr)_auto]'}"
 				>
 					{#if history}
-						<!-- Their night as a backdrop, reaching into the row's padding (-my-3) so it uses the row's
-						     full height. It's also a button: tapping it (or the name on top, which lets taps
-						     through) opens the chart large enough to drag across. -->
+						<!-- Their history as a backdrop, reaching into the row's padding (-my-3) so it uses the
+						     row's full height. It's also a button: tapping it (or the name on top, which lets
+						     taps through) opens the chart large enough to drag across. -->
 						<button
 							class="relative -z-10 col-start-1 row-start-1 -my-3 cursor-pointer self-stretch outline-none focus-visible:outline-2 focus-visible:outline-base-content active:bg-base-200"
 							aria-label="Show {player.name}'s chart"
-							onclick={() => open('chart', player)}
+							onclick={() => sheets?.open('chart', player)}
 						>
 							<NightChart
 								background
@@ -204,36 +384,23 @@
 								{player.name}
 							</p>
 							<p class="text-2xl">{@render balance(player.balanceCents, 'start')}</p>
+							{@render pill(player.id)}
 						</div>
-						<button
-							class="chip"
-							data-size={chipLabel.length > 7 ? 'sm' : chipLabel.length > 5 ? 'md' : undefined}
-							disabled={!amountValid}
-							aria-label="Buy in {player.name} for {amountValid
-								? formatCents(amountCents!)
-								: 'an invalid amount'}"
-							onclick={() => open('buyin', player)}
-						>
-							{chipLabel}
-						</button>
-						<!-- Chips go in, cash comes out: a banknote opens the sheet with cash out, set, clear,
-						     remove and history. -->
-						<button
-							class="bill"
-							aria-label="Settle {player.name}: cash out, set amount, history"
-							onclick={() => open('menu', player)}
-						>
-							Settle
-						</button>
+						<!-- shortcut: no rejoin after cash-out; allow a second buy-in/cash-out pair if players ask -->
+						{#if out}<span></span>{:else}{@render chip(player)}{/if}
+						{@render ledger(player)}
 					{:else}
-						<p
-							class="col-start-1 row-start-1 min-w-0 font-display text-2xl leading-tight font-bold break-words"
+						<div
+							class="col-start-1 row-start-1 min-w-0"
 							class:pr-12={history}
 							class:halo={history}
 							class:pointer-events-none={history}
 						>
-							{player.name}
-						</p>
+							<p class="font-display text-2xl leading-tight font-bold break-words">
+								{player.name}
+							</p>
+							{@render pill(player.id)}
+						</div>
 						<p class="text-3xl">{@render balance(player.balanceCents, 'end')}</p>
 					{/if}
 				</li>
@@ -262,37 +429,7 @@
 </div>
 
 {#if isBank}
-	<!-- Hidden form the amount dialog submits when "make this the default" is ticked. -->
-	<form method="POST" action="?/setDefault" use:enhance bind:this={defaultForm} hidden>
-		<input type="hidden" name="amount" value={amount} />
-	</form>
-
-	{#if toast}
-		<div
-			role="status"
-			class="fixed inset-x-0 z-20 mx-auto flex max-w-xl px-4"
-			style="bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 6rem)"
-		>
-			<div
-				class="flex w-full items-center gap-3 rounded-box bg-neutral py-2 pr-2 pl-4 text-neutral-content shadow-lg"
-			>
-				<span class="min-h-12 min-w-0 flex-1 content-center truncate">{toast.text}</span>
-				{#if toast.undoEntryId}
-					<form
-						method="POST"
-						action="?/removeEntry"
-						use:enhance={() => {
-							toast = null;
-							return async ({ update }) => update();
-						}}
-					>
-						<input type="hidden" name="entryId" value={toast.undoEntryId} />
-						<button class="btn btn-ghost text-neutral-content">Undo</button>
-					</form>
-				{/if}
-			</div>
-		</div>
-	{/if}
+	<PlayerSheets bind:this={sheets} {data} {amount} />
 
 	<!-- Pinned to the bottom, where a thumb rests. Tap the amount to type one; −/+ step by $5. -->
 	<div
@@ -302,58 +439,31 @@
 			<button
 				class="btn btn-circle size-14 border-base-300 bg-base-100 text-2xl"
 				aria-label="Lower the buy-in by $5"
-				disabled={!amountValid || amountCents! <= STEP_CENTS}
-				onclick={() => step(-1)}>−</button
+				disabled={!amount.valid || amount.cents! <= STEP_CENTS}
+				onclick={() => amount.step(-1, data.group.defaultBuyinCents)}>−</button
 			>
 			<button
 				class="flex min-h-14 flex-1 flex-col items-center justify-center rounded-box active:bg-base-300"
-				onclick={openAmount}
-				aria-label="Buy-in amount {amountValid
-					? formatCents(amountCents!)
+				onclick={() => sheets?.openAmount()}
+				aria-label="Buy-in amount {amount.valid
+					? formatCents(amount.cents!)
 					: 'not set'}. Tap to change."
 			>
 				<span class="text-sm">Buy-in</span>
 				<span class="font-display text-3xl leading-none font-extrabold tabular-nums">
-					{amountValid ? formatCents(amountCents!) : 'Set amount'}
+					{amount.valid ? formatCents(amount.cents!) : 'Set amount'}
 				</span>
 			</button>
 			<button
 				class="btn btn-circle size-14 border-base-300 bg-base-100 text-2xl"
 				aria-label="Raise the buy-in by $5"
-				onclick={() => step(1)}>+</button
+				onclick={() => amount.step(1, data.group.defaultBuyinCents)}>+</button
 			>
 		</div>
 	</div>
 {/if}
 
-<!-- One sheet or dialog at a time, mounted only while pending. -->
-{#if pending?.kind === 'amount'}
-	<ConfirmDialog
-		title="Buy-in amount"
-		confirmLabel={amountDraftValid ? `Use ${formatCents(amountDraftCents!)}` : 'Use amount'}
-		disabled={!amountDraftValid}
-		position="top"
-		onconfirm={applyAmount}
-		onclose={() => (pending = null)}
-	>
-		<label class="grid gap-1">
-			<span>Each chip tap adds this much ($)</span>
-			<input
-				bind:value={amountDraft}
-				inputmode="decimal"
-				enterkeyhint="go"
-				autocomplete="off"
-				class="input w-full font-display text-2xl font-bold tabular-nums"
-			/>
-		</label>
-		{#if amountDraftValid && amountDraftCents !== data.group.defaultBuyinCents}
-			<label class="flex min-h-11 items-center gap-3">
-				<input type="checkbox" bind:checked={makeDefault} class="checkbox" />
-				<span>Make {formatCents(amountDraftCents!)} the group's default</span>
-			</label>
-		{/if}
-	</ConfirmDialog>
-{:else if pending?.kind === 'groupMenu'}
+{#if pending?.kind === 'groupMenu'}
 	<ActionSheet
 		title={data.group.name}
 		subtitle="Group settings"
@@ -398,229 +508,4 @@
 			groups" on the home page.
 		</p>
 	</ConfirmDialog>
-{:else if pending && pendingPlayer}
-	{@const p = pendingPlayer}
-	{@const history = data.history[p.id] ?? []}
-	{#if pending.kind === 'chart'}
-		<ActionSheet
-			title={p.name}
-			subtitle={describeBalance(p.balanceCents)}
-			options={[]}
-			closeLabel="Close"
-			onclose={() => (pending = null)}
-		>
-			<NightChart name={p.name} entries={history} balanceCents={p.balanceCents} height={240} />
-		</ActionSheet>
-	{:else if pending.kind === 'menu'}
-		<ActionSheet
-			title={p.name}
-			subtitle={describeBalance(p.balanceCents)}
-			onclose={() => (pending = null)}
-			options={[
-				{ label: 'Cash out', tone: 'primary', onselect: () => open('cashout', p) },
-				{ label: 'Set amount', onselect: () => open('set', p) },
-				{
-					label: 'Clear balance',
-					disabled: p.balanceCents === 0,
-					onselect: () => open('clear', p)
-				},
-				{ label: 'Remove player', tone: 'danger', onselect: () => open('remove', p) }
-			]}
-		>
-			{#if history.length > 0}
-				<NightChart name={p.name} entries={history} balanceCents={p.balanceCents} />
-			{/if}
-			<section aria-label="History" class="mb-2 max-h-48 overflow-y-auto border-y border-base-300">
-				{#if history.length === 0}
-					<p class="py-3 opacity-75">No buy-ins yet.</p>
-				{:else}
-					<ul class="divide-y divide-base-300">
-						{#each history as entry (entry.id)}
-							<li class="flex min-h-12 items-center gap-3">
-								<span class="min-w-0 flex-1 py-1">
-									<span class="block">{KIND_LABEL[entry.kind]}</span>
-									<span class="block text-sm opacity-75">{when(entry.createdAt)}</span>
-								</span>
-								<span class="font-display text-xl tabular-nums"
-									>{signedCents(entry.deltaCents)}</span
-								>
-								{#if entry.kind === 'buyin' || entry.kind === 'cashout'}
-									<button
-										class="btn btn-square size-11 btn-ghost text-error"
-										aria-label="Remove the {formatCents(Math.abs(entry.deltaCents))} {KIND_LABEL[
-											entry.kind
-										].toLowerCase()} from {when(entry.createdAt)}"
-										onclick={() => (pending = { kind: 'removeEntry', playerId: p.id, entry })}
-									>
-										<svg
-											viewBox="0 0 24 24"
-											class="size-5"
-											fill="none"
-											stroke="currentColor"
-											stroke-width="2"
-											aria-hidden="true"
-										>
-											<path
-												d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											/>
-										</svg>
-									</button>
-								{:else}
-									<span class="size-11 shrink-0" aria-hidden="true"></span>
-								{/if}
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</section>
-		</ActionSheet>
-	{:else if pending.kind === 'removeEntry'}
-		{@const entry = pending.entry}
-		{@const what = `${formatCents(Math.abs(entry.deltaCents))} ${KIND_LABEL[entry.kind].toLowerCase()}`}
-		<!-- Closing (confirmed or not) goes back to the player's sheet, so several mis-taps can be removed in a row. -->
-		<ConfirmDialog
-			title="Remove this {KIND_LABEL[entry.kind].toLowerCase()}?"
-			action="?/removeEntry"
-			confirmLabel="Remove {KIND_LABEL[entry.kind].toLowerCase()}"
-			danger
-			onsuccess={() => showToast(`Removed ${what} from ${p.name}`)}
-			onclose={() => open('menu', p)}
-		>
-			<input type="hidden" name="entryId" value={entry.id} />
-			<p class="text-lg">
-				{p.name}'s {what} from {when(entry.createdAt)}.
-			</p>
-			<dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
-				<dt>Now</dt>
-				<dd class="font-display text-2xl tabular-nums">{describeBalance(p.balanceCents)}</dd>
-				<dt>After</dt>
-				<dd class="font-display text-2xl font-bold tabular-nums">
-					{describeBalance(p.balanceCents - entry.deltaCents)}
-				</dd>
-			</dl>
-		</ConfirmDialog>
-	{:else if pending.kind === 'buyin'}
-		<ConfirmDialog
-			title="Buy in {p.name}?"
-			action="?/buyin"
-			confirmLabel={amountValid ? `Add ${formatCents(amountCents!)}` : 'Add'}
-			disabled={!amountValid}
-			onsuccess={(result) => buyInAdded(p, amountCents!, result)}
-			onclose={() => (pending = null)}
-		>
-			<input type="hidden" name="playerId" value={p.id} />
-			<input type="hidden" name="amount" value={amount} />
-			<dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
-				<dt>Now</dt>
-				<dd class="font-display text-2xl tabular-nums">{describeBalance(p.balanceCents)}</dd>
-				<dt>After</dt>
-				<dd class="font-display text-2xl font-bold tabular-nums">
-					{amountValid ? describeBalance(p.balanceCents + amountCents!) : '—'}
-				</dd>
-			</dl>
-		</ConfirmDialog>
-	{:else if pending.kind === 'cashout'}
-		<ConfirmDialog
-			title="Cash out {p.name}"
-			action="?/cashout"
-			confirmLabel={cashoutValid ? `Cash out ${formatCents(cashoutCents!)}` : 'Cash out'}
-			disabled={!cashoutValid}
-			position="top"
-			onclose={() => (pending = null)}
-		>
-			<input type="hidden" name="playerId" value={p.id} />
-			<label class="grid gap-1">
-				<span>What {p.name} ended the night with ($)</span>
-				<input
-					name="amount"
-					bind:value={cashoutValue}
-					inputmode="decimal"
-					enterkeyhint="go"
-					autocomplete="off"
-					class="input w-full font-display text-2xl font-bold tabular-nums"
-				/>
-			</label>
-			<dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
-				<dt>Now</dt>
-				<dd class="font-display text-2xl tabular-nums">{describeBalance(p.balanceCents)}</dd>
-				<dt>After</dt>
-				<dd
-					class="font-display text-2xl font-bold tabular-nums"
-					class:text-primary={cashoutValid && p.balanceCents - cashoutCents! < 0}
-				>
-					{cashoutValid ? describeBalance(p.balanceCents - cashoutCents!) : '—'}
-				</dd>
-			</dl>
-		</ConfirmDialog>
-	{:else if pending.kind === 'clear'}
-		<ConfirmDialog
-			title="Clear {p.name}?"
-			action="?/clear"
-			confirmLabel="Clear balance"
-			onclose={() => (pending = null)}
-		>
-			<input type="hidden" name="playerId" value={p.id} />
-			<p class="text-lg">
-				{p.name} goes from
-				<strong class="font-display text-xl tabular-nums">{describeBalance(p.balanceCents)}</strong>
-				to <strong class="font-display text-xl">even</strong>. Their history is kept.
-			</p>
-		</ConfirmDialog>
-	{:else if pending.kind === 'set'}
-		<ConfirmDialog
-			title="Set {p.name}'s amount"
-			action="?/set"
-			confirmLabel={setCents === null ? 'Set amount' : `Set to ${formatCents(setCents)}`}
-			disabled={setCents === null || setCents === p.balanceCents}
-			position="top"
-			onclose={() => (pending = null)}
-		>
-			<input type="hidden" name="playerId" value={p.id} />
-			<label class="grid gap-1">
-				<span>New amount ($). Positive is in the red; use a minus sign for in the green.</span>
-				<input
-					name="value"
-					bind:value={setValue}
-					inputmode="text"
-					enterkeyhint="go"
-					autocomplete="off"
-					class="input w-full font-display text-2xl font-bold tabular-nums"
-				/>
-			</label>
-			<dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
-				<dt>Now</dt>
-				<dd class="font-display text-2xl tabular-nums">{describeBalance(p.balanceCents)}</dd>
-				<dt>After</dt>
-				<dd class="font-display text-2xl font-bold tabular-nums">
-					{setCents === null ? 'Enter an amount like 40 or -12.50' : describeBalance(setCents)}
-				</dd>
-			</dl>
-		</ConfirmDialog>
-	{:else}
-		<ConfirmDialog
-			title="Remove {p.name}?"
-			action="?/removePlayer"
-			confirmLabel="Remove"
-			danger
-			onclose={() => (pending = null)}
-		>
-			<input type="hidden" name="playerId" value={p.id} />
-			<p class="text-lg">
-				{#if p.balanceCents > 0}
-					{p.name} is still
-					<strong class="font-display text-xl tabular-nums"
-						>{describeBalance(p.balanceCents)}</strong
-					>, which they owe the bank.
-				{:else if p.balanceCents < 0}
-					{p.name} is still
-					<strong class="font-display text-xl tabular-nums"
-						>{describeBalance(p.balanceCents)}</strong
-					>, which the bank owes them.
-				{/if}
-				Removing them deletes their history. This can't be undone.
-			</p>
-		</ConfirmDialog>
-	{/if}
 {/if}
