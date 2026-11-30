@@ -21,13 +21,19 @@
 		background?: boolean;
 		/** Height in px of the interactive chart (a background chart takes its container's). */
 		height?: number;
+		/** Axis extents in cents (hi above $0, lo below), so several charts share one scale. */
+		range?: { hi: number; lo: number };
+		/** Fade the marks so text drawn over them stays the loudest thing. On by default behind a row. */
+		recede?: boolean;
 	}
 	let {
 		name,
 		entries,
 		balanceCents,
 		background = false,
-		height: fixedHeight = 160
+		height: fixedHeight = 160,
+		range,
+		recede = background
 	}: Props = $props();
 
 	const uid = $props.id(); // unique per component instance, for the SVG clip-path and gradient ids
@@ -48,8 +54,8 @@
 	let points = $derived(resultSeries(entries, balanceCents));
 	let results = $derived(points.map((p) => p.resultCents));
 	// Axis extents: clean values at or beyond the best and worst moments. All-even gets ±$1 so $0 sits mid-chart.
-	let hi = $derived(niceCeil(Math.max(0, ...results)));
-	let lo = $derived(niceCeil(Math.max(0, ...results.map((r) => -r))));
+	let hi = $derived(range?.hi ?? niceCeil(Math.max(0, ...results)));
+	let lo = $derived(range?.lo ?? niceCeil(Math.max(0, ...results.map((r) => -r))));
 	let span = $derived(hi + lo || 200);
 	let top = $derived(hi + lo ? hi : 100);
 
@@ -206,7 +212,7 @@
 		<text x={labelX} y={zeroY} dy="0.32em" text-anchor="end" class="tick">$0</text>
 
 		<!-- Behind a row the data marks recede so the name and balance on top stay the loudest thing. -->
-		<g class:recede={background}>
+		<g class:recede>
 			<!-- Light washes (--chart-wash) between the line and $0, one per side of the baseline. -->
 			<path d={area} fill="var(--chart-up)" clip-path="url(#{uid}-up)" class="wash fade" />
 			<path d={area} fill="var(--chart-down)" clip-path="url(#{uid}-down)" class="wash fade" />

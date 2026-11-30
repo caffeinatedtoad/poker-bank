@@ -52,6 +52,23 @@ export function resultSeries<T extends { deltaCents: number }>(
 	return points;
 }
 
+/** A pause this long between two changes means a new night: a game never sits idle for 6 hours. */
+const NIGHT_GAP_MS = 6 * 60 * 60 * 1000;
+
+/** Splits changes (newest first) into nights, newest night first, each night still newest first. */
+export function splitNights<T extends { createdAt: Date }>(newestFirst: T[]): T[][] {
+	const nights: T[][] = [];
+	let newer: T | undefined;
+	for (const entry of newestFirst) {
+		if (!newer || newer.createdAt.getTime() - entry.createdAt.getTime() > NIGHT_GAP_MS) {
+			nights.push([]);
+		}
+		nights[nights.length - 1].push(entry);
+		newer = entry;
+	}
+	return nights;
+}
+
 /**
  * Rounds up to a clean axis value: the next multiple of half a power of ten dollars.
  * $17 → $20, $45 → $45, $60 → $60, $1,234.50 → $1,500. Tight enough not to waste chart height.

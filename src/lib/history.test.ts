@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { niceCeil, resultSeries } from './history';
+import { niceCeil, resultSeries, splitNights } from './history';
 
 const e = (deltaCents: number) => ({ deltaCents });
 
@@ -34,5 +34,20 @@ describe('niceCeil', () => {
 		[123450, 150000]
 	])('rounds %d up to %d', (cents, want) => {
 		expect(niceCeil(cents)).toBe(want);
+	});
+});
+
+describe('splitNights', () => {
+	const at = (iso: string) => ({ createdAt: new Date(iso) });
+
+	it('starts a new night after a 6-hour pause, even across midnight', () => {
+		const late = at('2026-11-06T00:40:00Z');
+		const early = at('2026-11-05T19:30:00Z');
+		const lastWeek = at('2026-10-29T21:00:00Z');
+		expect(splitNights([late, early, lastWeek])).toEqual([[late, early], [lastWeek]]);
+	});
+
+	it('is empty with no changes', () => {
+		expect(splitNights([])).toEqual([]);
 	});
 });

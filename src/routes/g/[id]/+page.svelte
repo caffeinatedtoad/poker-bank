@@ -144,7 +144,8 @@
 		{/if}
 	</div>
 	<p class="mt-2 text-sm opacity-75">
-		{isBank ? 'You are the bank.' : `Bank: ${data.group.bankEmail}`}
+		{isBank ? 'You are the bank.' : `Bank: ${data.group.bankEmail}`} ·
+		<a href="/g/{data.group.id}/tv" class="link">TV view</a>
 	</p>
 
 	<section class="mt-4 border-b-2 border-base-content pb-3">
