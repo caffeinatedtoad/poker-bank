@@ -316,8 +316,13 @@
 	</ConfirmDialog>
 {:else if pending?.kind === 'review' && data.night}
 	{@const night = data.night}
-	{@const owed = review.reduce((sum, p) => sum + Math.max(0, -p.resultCents), 0)}
-	{@const owes = review.reduce((sum, p) => sum + Math.max(0, p.resultCents), 0)}
+	<!-- review is best first, so the ends are the biggest winner and loser; ties share the tile. -->
+	{@const best = review[0]?.resultCents ?? 0}
+	{@const worst = review.at(-1)?.resultCents ?? 0}
+	{@const names = (cents: number) =>
+		new Intl.ListFormat('en').format(
+			review.filter((p) => p.resultCents === cents).map((p) => p.name)
+		)}
 	<!-- Step 2: review, then save. Cancelling goes back to the counts, which are kept. -->
 	<ConfirmDialog
 		title="Count the chips"
@@ -372,17 +377,27 @@
 			</table>
 		</div>
 		<div class="grid grid-cols-2 gap-3">
-			<div class="rounded-box bg-neutral px-3 py-2.5 text-neutral-content">
-				<span class="block text-xs font-bold">Owed to the bank tonight</span>
-				<span class="block font-display text-3xl font-extrabold tabular-nums"
-					>{formatCents(owed)}</span
-				>
+			<div class="rounded-box border border-base-300 bg-base-200 px-3 py-2.5">
+				<span class="block text-xs">Biggest winner</span>
+				{#if best > 0}
+					<span class="flex flex-wrap items-baseline gap-x-2 font-display text-xl leading-tight">
+						<span class="min-w-0 font-bold break-words">{names(best)}</span>
+						<span class="text-primary tabular-nums">{signedCents(best)}</span>
+					</span>
+				{:else}
+					<span class="block text-sm font-bold">Nobody came out ahead</span>
+				{/if}
 			</div>
 			<div class="rounded-box border border-base-300 bg-base-200 px-3 py-2.5">
-				<span class="block text-xs">The bank owes tonight</span>
-				<span class="block font-display text-3xl font-extrabold text-primary tabular-nums"
-					>{formatCents(owes)}</span
-				>
+				<span class="block text-xs">Biggest loser</span>
+				{#if worst < 0}
+					<span class="flex flex-wrap items-baseline gap-x-2 font-display text-xl leading-tight">
+						<span class="min-w-0 font-bold break-words">{names(worst)}</span>
+						<span class="text-error tabular-nums">{signedCents(worst)}</span>
+					</span>
+				{:else}
+					<span class="block text-sm font-bold">Nobody lost</span>
+				{/if}
 			</div>
 		</div>
 	</ConfirmDialog>
