@@ -2,15 +2,31 @@ import { formatCents } from '#lib/money.ts';
 
 // Helpers for a player's history, shared by the history list and the chart. Browser-safe (no server code).
 
-/** One ledger entry as the group page's load() returns it (see `listGroupEntries` in ledger.ts). */
+/**
+ * One ledger entry as the group page's load() returns it (see `listGroupEntries` in ledger.ts). Tonight's
+ * buy-ins and cash-outs (`getOpenNight` in nights.ts) have the same shape, without `night`.
+ */
 export type HistoryEntry = {
 	id: number;
-	kind: 'buyin' | 'cashout' | 'clear' | 'set';
+	kind: 'buyin' | 'cashout' | 'clear' | 'set' | 'night';
 	deltaCents: number;
 	createdAt: Date;
+	/** The night number on a `night` row. */
+	night?: number | null;
 };
 
-export const KIND_LABEL = { buyin: 'Buy-in', cashout: 'Cash out', clear: 'Cleared', set: 'Set' };
+export const KIND_LABEL = {
+	buyin: 'Buy-in',
+	cashout: 'Cash out',
+	clear: 'Cleared',
+	set: 'Set',
+	night: 'Night'
+};
+
+/** An entry's name in a history line: "Buy-in", "Set", "Night 14". */
+export function entryLabel(entry: HistoryEntry): string {
+	return entry.kind === 'night' ? `Night ${entry.night}` : KIND_LABEL[entry.kind];
+}
 
 /** A change with its sign, for the history list: +$20, −$15. */
 export function signedCents(cents: number): string {
@@ -50,23 +66,6 @@ export function resultSeries<T extends { deltaCents: number }>(
 		points.push({ resultCents: 0 - balance, change }); // 0 - x, not -x: -0 would print as "-$0"
 	}
 	return points;
-}
-
-/** A pause this long between two changes means a new night: a game never sits idle for 6 hours. */
-const NIGHT_GAP_MS = 6 * 60 * 60 * 1000;
-
-/** Splits changes (newest first) into nights, newest night first, each night still newest first. */
-export function splitNights<T extends { createdAt: Date }>(newestFirst: T[]): T[][] {
-	const nights: T[][] = [];
-	let newer: T | undefined;
-	for (const entry of newestFirst) {
-		if (!newer || newer.createdAt.getTime() - entry.createdAt.getTime() > NIGHT_GAP_MS) {
-			nights.push([]);
-		}
-		nights[nights.length - 1].push(entry);
-		newer = entry;
-	}
-	return nights;
 }
 
 /**
